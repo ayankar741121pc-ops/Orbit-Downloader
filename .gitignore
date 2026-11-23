@@ -1,0 +1,62 @@
+# Dependencies
+node_modules/
+venv/
+.venv/
+env/
+ENV/
+
+# Production builds & caches
+dist/
+build/
+.vite/
+*.tsbuildinfo
+.eslintcache
+.turbo/
+
+# Python cache & compiled files
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.pytest_cache/
+
+# Environment & secrets (Keep .env.example)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.cert
+
+# Runtime downloads, history & media artifacts
+downloads/*
+backend/downloads/*
+!backend/downloads/.gitkeep
+!downloads/.gitkeep
+*.mkv
+*.mp4
+*.webm
+*.avi
+*.mov
+*.mp3
+*.m4a
+*.opus
+*.wav
+*.flac
+*.part
+*.ytdl
+
+# Scratch scripts & temporary test files
+scratch_*.py
+scratch/
+temp/
+tmp/
+*.log
+
+# IDE & Operating System
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+ehthumbs.db
+desktop.ini
