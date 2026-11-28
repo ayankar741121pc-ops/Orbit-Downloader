@@ -57,6 +57,11 @@ async def extract_media(req: ExtractRequest):
             raise HTTPException(status_code=400, detail="This website or URL format is not supported.")
         elif "Private video" in err:
             raise HTTPException(status_code=403, detail="This media is marked private by the owner.")
+        elif "429" in err or "Too Many Requests" in err:
+            raise HTTPException(
+                status_code=429,
+                detail="Platform rate-limited this server IP (HTTP 429). Wait a moment, use local mode, or configure YTDLP_COOKIES in Railway.",
+            )
         elif "bot" in err.lower():
             raise HTTPException(status_code=403, detail="Platform bot challenge encountered. Please retry or pass browser cookies.")
         elif "Sign in" in err:

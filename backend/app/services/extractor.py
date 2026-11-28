@@ -1,9 +1,11 @@
+import os
 import yt_dlp
 import datetime
 import re
 import time
 import copy
 import shutil
+import tempfile
 import httpx
 from urllib.parse import urlparse
 from concurrent.futures import ThreadPoolExecutor, wait
@@ -48,6 +50,21 @@ def set_cached_info(url: str, info: Dict[str, Any]) -> None:
     _INFO_CACHE[url.strip()] = (time.time(), copy.deepcopy(info))
 
 
+def _get_cookiefile_path() -> Optional[str]:
+    """Writes YTDLP_COOKIES env var (Netscape format) to a temp file if configured."""
+    cookies_env = os.getenv("YTDLP_COOKIES", "").strip()
+    if not cookies_env:
+        return None
+    cookie_path = os.path.join(tempfile.gettempdir(), "duskstream_ytdlp_cookies.txt")
+    if not os.path.exists(cookie_path):
+        try:
+            with open(cookie_path, "w", encoding="utf-8") as f:
+                f.write(cookies_env)
+        except Exception:
+            return None
+    return cookie_path
+
+
 def get_base_ydl_opts() -> Dict[str, Any]:
     opts: Dict[str, Any] = {
         "quiet": True,
@@ -65,6 +82,12 @@ def get_base_ydl_opts() -> Dict[str, Any]:
     }
     if NODE_PATH:
         opts["js_runtimes"] = {"node": {"path": NODE_PATH}}
+    cookiefile = _get_cookiefile_path()
+    if cookiefile:
+        opts["cookiefile"] = cookiefile
+    proxy_url = os.getenv("YTDLP_PROXY", "").strip()
+    if proxy_url:
+        opts["proxy"] = proxy_url
     return opts
 
 
@@ -309,9 +332,9 @@ def extract_info(url: str, playlist_items: Optional[str] = None) -> MediaMetadat
             info = ydl.extract_info(url, download=False)
     except Exception as e:
         err_msg = str(e)
-        # If bot check or sign in triggered on standard client, try with android fallback
+        # If bot check or sign in triggered on standard client, try with android/tv fallback
         if "bot" in err_msg.lower() or "sign in" in err_msg.lower():
-            ydl_opts["extractor_args"] = {"youtube": {"player_client": ["android", "ios"]}}
+            ydl_opts["extractor_args"] = {"youtube": {"player_client": ["android_vr", "android", "ios", "tv"]}}
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:
                 info = ydl.extract_info(url, download=False)
         else:

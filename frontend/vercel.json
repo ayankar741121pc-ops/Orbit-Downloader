@@ -3,7 +3,7 @@
   "rewrites": [
     {
       "source": "/api/(.*)",
-      "destination": "https://YOUR_BACKEND_URL/api/$1"
+      "destination": "https://backend-production-626a649d.up.railway.app/api/$1"
     },
     {
       "source": "/(.*)",
