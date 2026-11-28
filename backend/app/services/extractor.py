@@ -338,11 +338,14 @@ def extract_info(url: str, playlist_items: Optional[str] = None) -> MediaMetadat
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
             info = ydl.extract_info(url, download=False)
     except Exception as e:
-        err_msg = str(e)
-        # If bot check, sign in, or format challenge triggered, try android_vr/android/ios/tv fallback
-        if any(tok in err_msg.lower() for tok in ("bot", "sign in", "requested format")):
-            ydl_opts["extractor_args"] = {"youtube": {"player_client": ["android_vr", "android", "ios", "tv"]}}
-            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+        err_msg = str(e).lower()
+        # If bot check, sign in, SABR format challenge, or reload prompt triggered on YouTube,
+        # retry with cookieless mobile/VR clients (android_vr/visionos/ios ignore cookies anyway).
+        if any(tok in err_msg for tok in ("bot", "sign in", "requested format", "reloaded", "only images")):
+            fallback_opts = copy.deepcopy(ydl_opts)
+            fallback_opts.pop("cookiefile", None)
+            fallback_opts["extractor_args"] = {"youtube": {"player_client": ["android_vr", "visionos", "ios"]}}
+            with yt_dlp.YoutubeDL(fallback_opts) as ydl:
                 info = ydl.extract_info(url, download=False)
         else:
             # Fallback for direct image URLs, Pinterest image pins, Instagram photos, or OpenGraph pages

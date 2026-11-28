@@ -735,14 +735,26 @@ def execute_download(
 
     if not voiddl_downloaded:
         progress_callback({"status": "downloading", "progress": 10.0})
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            if used_cache and not req.playlist_indices and "entries" not in info:
-                try:
-                    ydl.process_ie_result(copy.deepcopy(info), download=True)
-                except Exception:
+        try:
+            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                if used_cache and not req.playlist_indices and "entries" not in info:
+                    try:
+                        ydl.process_ie_result(copy.deepcopy(info), download=True)
+                    except Exception:
+                        ydl.download([req.url])
+                else:
+                    ydl.download([req.url])
+        except Exception as e:
+            err_msg = str(e).lower()
+            is_yt = "youtube.com" in req.url.lower() or "youtu.be" in req.url.lower()
+            if is_yt and any(tok in err_msg for tok in ("bot", "sign in", "requested format", "reloaded", "only images")):
+                fallback_opts = copy.deepcopy(ydl_opts)
+                fallback_opts.pop("cookiefile", None)
+                fallback_opts["extractor_args"] = {"youtube": {"player_client": ["android_vr", "visionos", "ios"]}}
+                with yt_dlp.YoutubeDL(fallback_opts) as ydl:
                     ydl.download([req.url])
             else:
-                ydl.download([req.url])
+                raise
 
     # Locate downloaded files in work_dir
     downloaded_files = [
