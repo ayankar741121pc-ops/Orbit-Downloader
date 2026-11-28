@@ -28,7 +28,11 @@ const DEFAULT_SETTINGS: AppSettings = {
   twinkleEffect: true,
 };
 
-export const App: React.FC = () => {
+interface AppProps {
+  onNavigate?: (to: string) => void;
+}
+
+export const App: React.FC<AppProps> = ({ onNavigate }) => {
   const [currentTab, setCurrentTab] = useState<'home' | 'downloads' | 'history' | 'settings'>('home');
   const [prefillUrl, setPrefillUrl] = useState<string | null>(null);
   const [jobs, setJobs] = useState<JobInfo[]>([]);
@@ -135,6 +139,7 @@ export const App: React.FC = () => {
         setCurrentTab={setCurrentTab}
         activeDownloadsCount={activeCount}
         openAdvancedSettings={() => setAdvancedModalOpen(true)}
+        onNavigate={onNavigate}
       />
 
       {/* Main View Port */}

@@ -103,7 +103,10 @@ export const MediaExtractor: React.FC<MediaExtractorProps> = ({
     try {
       const data = await extractMedia(targetUrl.trim());
       setMetadata(data);
-      if (data.available_resolutions && data.available_resolutions.length > 0) {
+      if (data.video_formats.length === 0 && data.audio_formats.length === 0 && data.thumbnails && data.thumbnails.length > 0) {
+        setActiveMode('thumbnail');
+      } else if (data.available_resolutions && data.available_resolutions.length > 0) {
+        setActiveMode('video');
         const topRes = data.available_resolutions[0];
         const resFps = (data.resolution_fps_map && data.resolution_fps_map[topRes]) || [30];
         setVideoOptions((prev) => ({
@@ -224,7 +227,7 @@ export const MediaExtractor: React.FC<MediaExtractorProps> = ({
   };
 
   return (
-    <div>
+    <div className={`media-extractor-wrapper ${metadata ? 'has-active-media' : ''}`}>
       {/* Hero Header */}
       <div className="hero-section">
         <h1 className="hero-title">Download anything.</h1>
@@ -241,7 +244,7 @@ export const MediaExtractor: React.FC<MediaExtractorProps> = ({
               <input
                 type="text"
                 className="url-input"
-                placeholder="Paste media or playlist URL (YouTube, Vimeo, SoundCloud, etc.)..."
+                placeholder="Paste URL (YouTube, Instagram, TikTok, X, Reddit, SoundCloud...)..."
                 value={url}
                 onChange={(e) => setUrl(e.target.value)}
                 disabled={isAnalyzing}
@@ -484,60 +487,58 @@ export const MediaExtractor: React.FC<MediaExtractorProps> = ({
               />
             )}
 
-            {/* Action Bar */}
-            <div className="action-bar" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.85rem' }}>
-              <div style={{ flex: 1, minWidth: '220px', maxWidth: '340px' }}>
-                <input
-                  type="text"
-                  className="text-input"
-                  style={{ width: '100%', fontSize: '0.82rem' }}
-                  placeholder="Custom output filename (optional)..."
-                  value={customFilename}
-                  onChange={(e) => setCustomFilename(e.target.value)}
-                />
-              </div>
+            {/* Custom Filename Field (Scroll area) */}
+            <div className="custom-filename-field" style={{ marginTop: '0.85rem' }}>
+              <label className="field-label" style={{ marginBottom: '0.35rem', display: 'block' }}>Output Filename (Optional)</label>
+              <input
+                type="text"
+                className="text-input"
+                style={{ width: '100%', fontSize: '0.84rem' }}
+                placeholder="Leave blank for original source title..."
+                value={customFilename}
+                onChange={(e) => setCustomFilename(e.target.value)}
+              />
+            </div>
 
-              <div style={{ display: 'flex', alignItems: 'center', gap: '0.85rem', flexWrap: 'wrap' }}>
-                {/* Active Mode Summary Pill */}
-                <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
-                  <span style={{ color: 'var(--text-tertiary)' }}>Target:</span>
-                  <span style={{ color: '#ffffff', fontWeight: 600 }}>
-                    {activeMode === 'video' && `${videoOptions.quality_preset.toUpperCase()} • ${videoOptions.codec_preference.toUpperCase()} • ${videoOptions.container.toUpperCase()}`}
-                    {activeMode === 'audio' && `${(audioOptions.convert_to || 'mp3').toUpperCase()} • ${audioOptions.quality}k`}
-                    {activeMode === 'thumbnail' && `${thumbnailOptions.quality.toUpperCase()} • ${thumbnailOptions.format.toUpperCase()}`}
+            {/* Action Bar (Sticky above bottom nav on mobile, standard inline on desktop) */}
+            <div className="action-bar">
+              <div className="action-bar-summary">
+                <span className="action-bar-target-label" style={{ color: 'var(--text-tertiary)' }}>Target:</span>
+                <span className="action-bar-target-val" style={{ color: '#ffffff', fontWeight: 600 }}>
+                  {activeMode === 'video' && `${videoOptions.quality_preset.toUpperCase()} • ${videoOptions.container.toUpperCase()}`}
+                  {activeMode === 'audio' && `${(audioOptions.convert_to || 'mp3').toUpperCase()} • ${audioOptions.quality}k`}
+                  {activeMode === 'thumbnail' && `${thumbnailOptions.format.toUpperCase()}`}
+                </span>
+                {(activeMode === 'video' && currentVideoEstimate) && (
+                  <span className="meta-chip action-bar-est-chip" style={{ color: '#ffffff', borderColor: '#52525b' }}>
+                    {currentVideoEstimate.formatted}
                   </span>
-                  {(activeMode === 'video' && currentVideoEstimate) && (
-                    <span className="meta-chip" style={{ color: '#ffffff', borderColor: '#52525b', marginLeft: '0.2rem' }}>
-                      Est. {currentVideoEstimate.formatted}
-                    </span>
-                  )}
-                  {(activeMode === 'audio' && currentAudioEstimate) && (
-                    <span className="meta-chip" style={{ color: '#ffffff', borderColor: '#52525b', marginLeft: '0.2rem' }}>
-                      Est. {currentAudioEstimate.formatted}
-                    </span>
-                  )}
-                </div>
-
-                <button
-                  type="button"
-                  className="btn-primary"
-                  onClick={handleDownload}
-                  disabled={isQueueing}
-                  style={{ padding: '0.65rem 1.75rem' }}
-                >
-                  {isQueueing ? (
-                    <>
-                      <div className="spinner spinner-dark" />
-                      <span>Queuing...</span>
-                    </>
-                  ) : (
-                    <>
-                      <span>Download {activeMode.toUpperCase()}</span>
-                      <ArrowRight size={15} />
-                    </>
-                  )}
-                </button>
+                )}
+                {(activeMode === 'audio' && currentAudioEstimate) && (
+                  <span className="meta-chip action-bar-est-chip" style={{ color: '#ffffff', borderColor: '#52525b' }}>
+                    {currentAudioEstimate.formatted}
+                  </span>
+                )}
               </div>
+
+              <button
+                type="button"
+                className="btn-primary action-bar-download-btn"
+                onClick={handleDownload}
+                disabled={isQueueing}
+              >
+                {isQueueing ? (
+                  <>
+                    <div className="spinner spinner-dark" />
+                    <span>Queuing...</span>
+                  </>
+                ) : (
+                  <>
+                    <span>Download {activeMode.toUpperCase()}</span>
+                    <ArrowRight size={15} />
+                  </>
+                )}
+              </button>
             </div>
           </div>
         </div>

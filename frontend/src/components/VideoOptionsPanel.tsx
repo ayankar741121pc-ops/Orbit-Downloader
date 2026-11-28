@@ -102,10 +102,10 @@ export const VideoOptionsPanel: React.FC<VideoOptionsPanelProps> = ({
 
   const friendlyResLabel = (res: string) => {
     const num = parseInt(res.replace('p', ''), 10);
-    if (num >= 4320) return `${res} (8K UHD)`;
-    if (num >= 2160) return `${res} (4K UHD)`;
-    if (num >= 1440) return `${res} (2K QHD)`;
-    if (num >= 1080) return `${res} (Full HD)`;
+    if (num >= 4320) return `${res} (8K)`;
+    if (num >= 2160) return `${res} (4K)`;
+    if (num >= 1440) return `${res} (2K)`;
+    if (num >= 1080) return `${res} (FHD)`;
     if (num >= 720) return `${res} (HD)`;
     if (num >= 480) return `${res} (SD)`;
     return res;
@@ -114,20 +114,7 @@ export const VideoOptionsPanel: React.FC<VideoOptionsPanelProps> = ({
   return (
     <div className="options-panel">
       {/* Live Estimated Size Banner */}
-      <div
-        style={{
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          padding: '0.8rem 1rem',
-          backgroundColor: '#0a0a0c',
-          border: '1px solid #27272a',
-          borderRadius: 'var(--radius-sm)',
-          marginBottom: '1.25rem',
-          gap: '1rem',
-          flexWrap: 'wrap',
-        }}
-      >
+      <div className="estimated-size-banner">
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem' }}>
           <HardDrive size={18} style={{ color: '#ffffff', flexShrink: 0 }} />
           <div>
@@ -151,7 +138,7 @@ export const VideoOptionsPanel: React.FC<VideoOptionsPanelProps> = ({
             </div>
           </div>
         </div>
-        <div style={{ fontSize: '0.72rem', color: 'var(--text-tertiary)', textAlign: 'right', maxWidth: '240px' }}>
+        <div className="estimated-size-desc">
           Real-time estimate from genuine source bitrates.
         </div>
       </div>
@@ -160,8 +147,10 @@ export const VideoOptionsPanel: React.FC<VideoOptionsPanelProps> = ({
         {/* Dynamic Resolution Dropdown */}
         <div className="field-group">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <label className="field-label">Resolution (Source-Verified)</label>
-            <span className="pill-status pill-active" style={{ fontSize: '0.65rem' }}>
+            <label className="field-label">
+              Resolution<span className="desktop-text-addon"> (Verified)</span>
+            </label>
+            <span className="pill-status pill-active desktop-text-addon" style={{ fontSize: '0.65rem' }}>
               {availableRes.length} Verified
             </span>
           </div>
@@ -171,13 +160,16 @@ export const VideoOptionsPanel: React.FC<VideoOptionsPanelProps> = ({
             onChange={(e) => updateOption('quality_preset', e.target.value as QualityPreset)}
           >
             <option value="best">
-              Best Available ({availableRes[0] || 'Source Max'}) • {getSizeForRes(availableRes[0] || '1080p')}
+              Best ({availableRes[0] || 'Source'}){(() => { const s = getSizeForRes(availableRes[0] || '1080p'); return s && s !== 'Est. unavailable' ? ` • ${s}` : ''; })()}
             </option>
-            {availableRes.map((res) => (
-              <option key={res} value={res}>
-                {friendlyResLabel(res)} • {getSizeForRes(res)}
-              </option>
-            ))}
+            {availableRes.map((res) => {
+              const s = getSizeForRes(res);
+              return (
+                <option key={res} value={res}>
+                  {friendlyResLabel(res)}{s && s !== 'Est. unavailable' ? ` • ${s}` : ''}
+                </option>
+              );
+            })}
           </select>
         </div>
 
@@ -219,26 +211,14 @@ export const VideoOptionsPanel: React.FC<VideoOptionsPanelProps> = ({
             >
               {availableFpsForRes.map((fps) => (
                 <option key={fps} value={fps}>
-                  {fps} FPS {fps === maxFpsForRes ? '(Source Max at this resolution)' : ''}
+                  {fps} FPS {fps === maxFpsForRes ? '(Source Max)' : ''}
                 </option>
               ))}
             </select>
           ) : (
-            <div
-              style={{
-                padding: '0.6rem 0.85rem',
-                backgroundColor: '#121215',
-                border: '1px solid #27272a',
-                borderRadius: 'var(--radius-sm)',
-                fontSize: '0.85rem',
-                color: '#e4e4e7',
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-              }}
-            >
-              <span>Auto (Max {maxFpsForRes} FPS)</span>
-              <span style={{ fontSize: '0.7rem', color: '#71717a' }}>Maximum for {currentRes}</span>
+            <div className="select-input fps-auto-box" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', color: '#e4e4e7' }}>
+              <span>Auto ({maxFpsForRes} FPS)</span>
+              <span className="desktop-text-addon" style={{ fontSize: '0.7rem', color: '#71717a' }}>Max for {currentRes}</span>
             </div>
           )}
         </div>
@@ -251,10 +231,10 @@ export const VideoOptionsPanel: React.FC<VideoOptionsPanelProps> = ({
             value={options.codec_preference}
             onChange={(e) => updateOption('codec_preference', e.target.value as CodecPreference)}
           >
-            <option value="auto">Auto / Source Default</option>
-            <option value="h264">H.264 / AVC (Broad Compatibility)</option>
-            <option value="vp9">VP9 (High Web Efficiency)</option>
-            <option value="av1">AV1 (Next-Gen Compact)</option>
+            <option value="auto">Auto / Default</option>
+            <option value="h264">H.264 / AVC</option>
+            <option value="vp9">VP9 (High Web)</option>
+            <option value="av1">AV1 (Next-Gen)</option>
             <option value="h265">H.265 / HEVC</option>
           </select>
         </div>
@@ -270,16 +250,16 @@ export const VideoOptionsPanel: React.FC<VideoOptionsPanelProps> = ({
             <option value="mp4">MP4 (Universal)</option>
             <option value="mkv">MKV (Matroska)</option>
             <option value="webm">WebM (Open Web)</option>
-            <option value="auto">Auto (Source Default)</option>
+            <option value="auto">Auto (Source)</option>
           </select>
         </div>
       </div>
 
-      {/* Toggles */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '0.75rem', marginTop: '1rem' }}>
+      {/* Compact Reorganized Switches */}
+      <div className="compact-switch-group">
         {/* Embed Metadata */}
         <div
-          className="checkbox-row"
+          className="compact-switch-row"
           onClick={() => updateOption('embed_metadata', !options.embed_metadata)}
         >
           <div className="checkbox-label">
@@ -293,7 +273,7 @@ export const VideoOptionsPanel: React.FC<VideoOptionsPanelProps> = ({
 
         {/* Preserve Chapters */}
         <div
-          className="checkbox-row"
+          className="compact-switch-row"
           onClick={() => updateOption('preserve_chapters', !options.preserve_chapters)}
         >
           <div className="checkbox-label">
@@ -307,7 +287,7 @@ export const VideoOptionsPanel: React.FC<VideoOptionsPanelProps> = ({
 
         {/* Embed Subtitles */}
         <div
-          className="checkbox-row"
+          className="compact-switch-row"
           onClick={() => updateOption('embed_subtitles', !options.embed_subtitles)}
         >
           <div className="checkbox-label">
@@ -321,7 +301,7 @@ export const VideoOptionsPanel: React.FC<VideoOptionsPanelProps> = ({
 
         {/* SponsorBlock */}
         <div
-          className="checkbox-row"
+          className="compact-switch-row"
           onClick={() => updateOption('sponsorblock', !options.sponsorblock)}
         >
           <div className="checkbox-label">

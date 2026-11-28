@@ -115,29 +115,29 @@ export const ThumbnailOptionsPanel: React.FC<ThumbnailOptionsPanelProps> = ({
       <div className="settings-grid">
         {/* Quality Preference */}
         <div className="field-group">
-          <label className="field-label">Image Quality</label>
+          <label className="field-label">Quality</label>
           <select
             className="select-input"
             value={options.quality}
             onChange={(e) => updateOption('quality', e.target.value)}
           >
-            <option value="best">Highest Available Quality (Max Resolution)</option>
-            <option value="original">Original Untouched Image</option>
+            <option value="best">Highest (Max Res)</option>
+            <option value="original">Original Untouched</option>
           </select>
         </div>
 
         {/* Format Selection */}
         <div className="field-group">
-          <label className="field-label">Export Format</label>
+          <label className="field-label">Format</label>
           <select
             className="select-input"
             value={options.format}
             onChange={(e) => updateOption('format', e.target.value)}
           >
-            <option value="original">Original Format (Source Provided)</option>
-            <option value="jpg">JPG / JPEG (Standard)</option>
-            <option value="png">PNG (Lossless / Transparency)</option>
-            <option value="webp">WebP (Optimized Next-Gen)</option>
+            <option value="original">Original Format</option>
+            <option value="jpg">JPG / JPEG</option>
+            <option value="png">PNG Lossless</option>
+            <option value="webp">WebP Compact</option>
           </select>
         </div>
       </div>

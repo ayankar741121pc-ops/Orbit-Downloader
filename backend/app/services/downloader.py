@@ -1,4 +1,5 @@
 import os
+import copy
 import json
 import shutil
 import random
@@ -10,6 +11,7 @@ import static_ffmpeg
 from PIL import Image
 import yt_dlp
 from app.services.voiddl_client import voiddl_client
+from app.services.extractor import get_base_ydl_opts, get_cached_info, _extract_fallback_og_or_image, DEFAULT_UA
 
 from app.models.schemas import (
     DownloadRequest,
@@ -69,9 +71,23 @@ def format_eta(seconds: Optional[Any]) -> str:
 def get_effective_height(f: Dict[str, Any]) -> int:
     h = f.get("height") or 0
     w = f.get("width") or 0
-    if w and h and h > w:
-        return w  # Vertical video e.g. 1080x1920 -> 1080
-    return h
+    if w and h:
+        return min(w, h)
+    if h:
+        return h
+    res = f.get("resolution")
+    if res and isinstance(res, str):
+        if "x" in res:
+            try:
+                parts = [int(p) for p in res.split("x") if p.isdigit()]
+                if len(parts) == 2:
+                    return min(parts[0], parts[1])
+            except Exception:
+                pass
+        digits = "".join(filter(str.isdigit, res))
+        if digits:
+            return int(digits)
+    return 0
 
 
 def resolve_video_format_id(
@@ -208,10 +224,10 @@ def resolve_video_format_id(
         max_fps = candidate_formats[0][1].get("fps") or 0
         candidate_formats = [vf for vf in candidate_formats if (vf[1].get("fps") or 0) >= (max_fps - 0.5)]
 
-    # 5. Sort candidates by bitrate / quality:
+    # 5. Sort candidates by bitrate / filesize / quality:
     candidate_formats.sort(
         key=lambda x: (
-            x[1].get("tbr") or x[1].get("vbr") or 0
+            x[1].get("tbr") or x[1].get("vbr") or x[1].get("filesize") or x[1].get("filesize_approx") or 0
         ),
         reverse=True
     )
@@ -414,20 +430,32 @@ def execute_download(
 ) -> Dict[str, Any]:
     work_dir.mkdir(parents=True, exist_ok=True)
 
+    progress_state = {"max_pct": 10.0}
+
     def hook(d: Dict[str, Any]):
         if cancel_check():
             raise DownloadCancelledException("Download cancelled by user.")
 
         status_str = d.get("status")
         if status_str == "downloading":
-            raw_total = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
+            raw_total = d.get("total_bytes") or d.get("total_bytes_estimate") or req.estimated_size or 0
             raw_downloaded = d.get("downloaded_bytes") or 0
             total = int(round(float(raw_total))) if raw_total else 0
             downloaded = int(round(float(raw_downloaded))) if raw_downloaded else 0
             speed = d.get("speed") or 0
             eta = d.get("eta")
 
-            pct = (downloaded / total * 100.0) if total > 0 else 0.0
+            if total > 50_000:
+                pct = min(98.5, max(10.0, (downloaded / total * 100.0)))
+            elif downloaded > 0:
+                # Smooth asymptotic progress when CDN omits Content-Length or during tiny initial fragments
+                pct = min(95.0, 15.0 + (downloaded / (downloaded + 3_000_000)) * 80.0)
+            else:
+                pct = 10.0
+
+            # Keep progress strictly monotonic so multi-stream (video+audio) downloads never jump backwards
+            pct = max(progress_state["max_pct"], pct)
+            progress_state["max_pct"] = pct
 
             eta_val = int(round(float(eta))) if eta is not None else None
 
@@ -460,30 +488,37 @@ def execute_download(
     # MODE: THUMBNAIL
     if req.mode == DownloadMode.THUMBNAIL:
         progress_callback({"status": "analyzing", "progress": 10.0})
-        base_opts = {
-            "quiet": True,
-            "skip_download": True,
-            "remote_components": ["ejs:github"],
-        }
-        if NODE_PATH:
-            base_opts["js_runtimes"] = {"node": {"path": NODE_PATH}}
+        info = get_cached_info(req.url)
+        if not info:
+            base_opts = get_base_ydl_opts()
+            base_opts["skip_download"] = True
+            try:
+                with yt_dlp.YoutubeDL(base_opts) as ydl:
+                    info = ydl.extract_info(req.url, download=False)
+            except Exception:
+                info = None
 
-        with yt_dlp.YoutubeDL(base_opts) as ydl:
-            info = ydl.extract_info(req.url, download=False)
+        if info:
+            title = info.get("title") or "thumbnail"
+            thumbnails = info.get("thumbnails", [])
+            thumb_url = info.get("thumbnail")
+            if thumbnails:
+                sorted_thumbs = sorted(
+                    thumbnails,
+                    key=lambda x: (x.get("preference", 0) or 0, x.get("width", 0) or 0),
+                    reverse=True
+                )
+                thumb_url = sorted_thumbs[0].get("url") or thumb_url
+            if not thumb_url and (info.get("ext") or "").lower() in ("jpg", "jpeg", "png", "webp", "gif", "avif") and info.get("url"):
+                thumb_url = info["url"]
+        else:
+            fb = _extract_fallback_og_or_image(req.url)
+            if not fb or not fb.thumbnails:
+                raise ValueError("No thumbnail or image could be found for this URL.")
+            title = fb.title or "image"
+            thumb_url = fb.thumbnails[0].url
 
-        title = info.get("title") or "thumbnail"
         safe_base = sanitize_filename(req.custom_filename or title)
-
-        # Select highest quality thumbnail
-        thumbnails = info.get("thumbnails", [])
-        thumb_url = info.get("thumbnail")
-        if thumbnails:
-            sorted_thumbs = sorted(
-                thumbnails,
-                key=lambda x: (x.get("preference", 0) or 0, x.get("width", 0) or 0),
-                reverse=True
-            )
-            thumb_url = sorted_thumbs[0].get("url") or thumb_url
 
         if not thumb_url:
             raise ValueError("No thumbnail image could be found for this media.")
@@ -491,9 +526,9 @@ def execute_download(
         progress_callback({"status": "downloading", "progress": 50.0})
 
         temp_img_path = work_dir / "raw_thumb"
-        req_headers = {"User-Agent": "Mozilla/5.0"}
+        req_headers = {"User-Agent": DEFAULT_UA}
         req_obj = urllib.request.Request(thumb_url, headers=req_headers)
-        with urllib.request.urlopen(req_obj) as resp, open(temp_img_path, "wb") as f_out:
+        with urllib.request.urlopen(req_obj, timeout=15) as resp, open(temp_img_path, "wb") as f_out:
             shutil.copyfileobj(resp, f_out)
 
         progress_callback({"status": "processing", "progress": 80.0})
@@ -546,21 +581,17 @@ def execute_download(
             "final_container": ext.upper(),
         }
 
-    # Extract metadata first to resolve precise format IDs
+    # Extract metadata first (or reuse 0ms cache from /extract) to resolve precise format IDs
     progress_callback({"status": "analyzing", "progress": 5.0})
-    inspect_opts = {
-        "quiet": True,
-        "no_warnings": True,
-        "remote_components": ["ejs:github"],
-        "skip_download": True,
-    }
-    if NODE_PATH:
-        inspect_opts["js_runtimes"] = {"node": {"path": NODE_PATH}}
-
-    with yt_dlp.YoutubeDL(inspect_opts) as ydl_inspect:
-        info = ydl_inspect.extract_info(req.url, download=False)
-        if not info:
-            raise ValueError("Media extraction failed.")
+    info = get_cached_info(req.url) if not req.playlist_indices else None
+    used_cache = info is not None
+    if not info:
+        inspect_opts = get_base_ydl_opts()
+        inspect_opts["skip_download"] = True
+        with yt_dlp.YoutubeDL(inspect_opts) as ydl_inspect:
+            info = ydl_inspect.extract_info(req.url, download=False)
+            if not info:
+                raise ValueError("Media extraction failed.")
 
     title = info.get("title") or "download"
     clean_base = sanitize_filename(req.custom_filename or title)
@@ -586,17 +617,13 @@ def execute_download(
     outtmpl = str(work_dir / f"{stem_name}.%(ext)s")
 
     ydl_opts: Dict[str, Any] = {
+        **get_base_ydl_opts(),
         "outtmpl": outtmpl,
         "progress_hooks": [hook],
         "postprocessor_hooks": [postprocessor_hook],
-        "quiet": True,
-        "no_warnings": True,
         "noplaylist": req.playlist_indices is None or len(req.playlist_indices) <= 1,
         "retries": req.retries,
-        "remote_components": ["ejs:github"],
     }
-    if NODE_PATH:
-        ydl_opts["js_runtimes"] = {"node": {"path": NODE_PATH}}
 
     if req.concurrent_fragments > 1:
         ydl_opts["concurrent_fragment_downloads"] = req.concurrent_fragments
@@ -620,9 +647,8 @@ def execute_download(
             pp_extract = {
                 "key": "FFmpegExtractAudio",
                 "preferredcodec": convert_to,
+                "preferredquality": "0" if quality_str == "best" else quality_str,
             }
-            if quality_str != "best":
-                pp_extract["preferredquality"] = quality_str
             postprocessors.append(pp_extract)
 
         supports_thumb = convert_to.lower() not in ("wav", "wave", "raw")
@@ -710,7 +736,13 @@ def execute_download(
     if not voiddl_downloaded:
         progress_callback({"status": "downloading", "progress": 10.0})
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            ydl.download([req.url])
+            if used_cache and not req.playlist_indices and "entries" not in info:
+                try:
+                    ydl.process_ie_result(copy.deepcopy(info), download=True)
+                except Exception:
+                    ydl.download([req.url])
+            else:
+                ydl.download([req.url])
 
     # Locate downloaded files in work_dir
     downloaded_files = [

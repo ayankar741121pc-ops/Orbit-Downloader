@@ -17,16 +17,28 @@ export const formatBytes = (bytes?: number): string => {
   return `${val.toFixed(1)} ${units[u]}`;
 };
 
+const getFormatEffectiveHeight = (f: { width?: number; height?: number; resolution?: string }): number => {
+  const w = f.width || 0;
+  const h = f.height || 0;
+  if (w > 0 && h > 0) return Math.min(w, h);
+  if (h > 0) return h;
+  if (f.resolution) {
+    if (f.resolution.includes('x')) {
+      const parts = f.resolution.split('x').map((p) => parseInt(p, 10)).filter((n) => !isNaN(n) && n > 0);
+      if (parts.length === 2) return Math.min(parts[0], parts[1]);
+    }
+    const digits = parseInt(f.resolution.replace(/[^0-9]/g, ''), 10);
+    if (!isNaN(digits) && digits > 0) return digits;
+  }
+  return 0;
+};
+
 export const getTargetHeightForPreset = (
   preset: QualityPreset | string,
-  availableFormats: Array<{ height?: number; width?: number }>
+  availableFormats: Array<{ height?: number; width?: number; resolution?: string }>
 ): number => {
   const heights = availableFormats
-    .map((f) => {
-      const w = f.width || 0;
-      const h = f.height || 0;
-      return w > 0 && h > 0 ? Math.min(w, h) : h;
-    })
+    .map((f) => getFormatEffectiveHeight(f))
     .filter((h) => h > 0);
 
   const maxHeight = heights.length > 0 ? Math.max(...heights) : 1080;
@@ -102,6 +114,9 @@ export const estimateVideoSize = (
     bitrateKbps = bitrateKbps * fpsMultiplier;
 
     const estimatedBytes = Math.round((bitrateKbps * 1000 / 8) * duration);
+    if (estimatedBytes <= 0) {
+      return { bytes: 0, formatted: 'Est. unavailable' };
+    }
     return {
       bytes: estimatedBytes,
       formatted: `~${formatBytes(estimatedBytes)}`,
@@ -112,10 +127,8 @@ export const estimateVideoSize = (
 
   // Filter video formats matching target height and codec
   let matching = formats.filter((f) => {
-    const w = f.width || 0;
-    const h = f.height || 0;
-    const effectiveH = w > 0 && h > 0 ? Math.min(w, h) : h;
-    return effectiveH <= targetHeight;
+    const effectiveH = getFormatEffectiveHeight(f);
+    return effectiveH > 0 && effectiveH <= targetHeight;
   });
 
   if (matching.length === 0) {
@@ -123,11 +136,8 @@ export const estimateVideoSize = (
   }
 
   // Exact resolution match preferred
-  const maxH = Math.max(...matching.map((f) => (f.width && f.height && f.width > 0 && f.height > 0 ? Math.min(f.width, f.height) : f.height || 0)));
-  const exactRes = matching.filter((f) => {
-    const effH = f.width && f.height && f.width > 0 && f.height > 0 ? Math.min(f.width, f.height) : f.height || 0;
-    return effH === maxH;
-  });
+  const maxH = Math.max(...matching.map((f) => getFormatEffectiveHeight(f)));
+  const exactRes = matching.filter((f) => getFormatEffectiveHeight(f) === maxH);
   if (exactRes.length > 0) {
     matching = exactRes;
   }
@@ -214,6 +224,13 @@ export const estimateVideoSize = (
     }
   }
 
+  if (totalBytes <= 0) {
+    return {
+      bytes: 0,
+      formatted: 'Est. unavailable',
+    };
+  }
+
   return {
     bytes: Math.max(1024, totalBytes),
     formatted: `~${formatBytes(totalBytes)}`,
@@ -228,23 +245,39 @@ export const estimateAudioSize = (
   const duration = metadata.duration || 0;
   const audioFormats = metadata.audio_formats || [];
 
+  const bestAudio = audioFormats.length > 0
+    ? [...audioFormats].sort((a, b) => (b.abr || b.tbr || b.filesize || 0) - (a.abr || a.tbr || a.filesize || 0))[0]
+    : undefined;
+
   let bitrateKbps = 160;
   if (quality === 'best') {
-    if (audioFormats.length > 0) {
-      const best = [...audioFormats].sort((a, b) => (b.abr || b.tbr || 0) - (a.abr || a.tbr || 0))[0];
-      bitrateKbps = best.abr || best.tbr || 160;
-    } else {
-      bitrateKbps = 160;
+    if (bestAudio) {
+      bitrateKbps = bestAudio.abr || bestAudio.tbr || 160;
     }
   } else {
     bitrateKbps = parseInt(quality, 10) || 192;
   }
 
-  let totalBytes = Math.round((bitrateKbps * 1000 / 8) * duration);
+  let totalBytes = duration > 0 ? Math.round((bitrateKbps * 1000 / 8) * duration) : 0;
+
+  // Fallback to source format filesize if duration is missing (e.g. Instagram/TikTok)
+  if (totalBytes <= 0 && bestAudio) {
+    const directSize = bestAudio.filesize || bestAudio.filesize_approx || 0;
+    if (directSize > 0) {
+      totalBytes = bestAudio.is_audio_only ? directSize : Math.round(directSize * 0.25);
+    }
+  }
 
   // WAV format is uncompressed PCM: 16-bit 44.1kHz stereo = 1411.2 kbps
-  if (format === 'wav') {
+  if (format === 'wav' && duration > 0) {
     totalBytes = Math.round((1411.2 * 1000 / 8) * duration);
+  }
+
+  if (totalBytes <= 0) {
+    return {
+      bytes: 0,
+      formatted: 'Est. unavailable',
+    };
   }
 
   // Add ~100 KB ID3 cover & tags overhead

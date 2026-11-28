@@ -260,7 +260,9 @@ export const HistoryView: React.FC<HistoryViewProps> = ({ onRedownloadWithSettin
                   title="Open on Home page and re-download with different settings"
                 >
                   <Sliders size={13} />
-                  <span>Redownload with other settings</span>
+                  <span>
+                    Redownload<span className="desktop-text-addon"> with other settings</span>
+                  </span>
                 </button>
 
                 {item.status === 'completed' && item.file_available && (

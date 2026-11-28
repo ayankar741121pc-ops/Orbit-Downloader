@@ -39,20 +39,7 @@ export const AudioOptionsPanel: React.FC<AudioOptionsPanelProps> = ({
   return (
     <div className="options-panel">
       {/* Live Estimated Size Banner */}
-      <div
-        style={{
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          padding: '0.8rem 1rem',
-          backgroundColor: '#0a0a0c',
-          border: '1px solid #27272a',
-          borderRadius: 'var(--radius-sm)',
-          marginBottom: '1.25rem',
-          gap: '1rem',
-          flexWrap: 'wrap',
-        }}
-      >
+      <div className="estimated-size-banner">
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem' }}>
           <HardDrive size={18} style={{ color: '#ffffff', flexShrink: 0 }} />
           <div>
@@ -70,7 +57,7 @@ export const AudioOptionsPanel: React.FC<AudioOptionsPanelProps> = ({
             </div>
           </div>
         </div>
-        <div style={{ fontSize: '0.72rem', color: 'var(--text-tertiary)', textAlign: 'right', maxWidth: '240px' }}>
+        <div className="estimated-size-desc">
           Calculated from duration and encoding bitrate.
         </div>
       </div>
@@ -78,36 +65,36 @@ export const AudioOptionsPanel: React.FC<AudioOptionsPanelProps> = ({
       <div className="settings-grid">
         {/* Audio Format / Conversion */}
         <div className="field-group">
-          <label className="field-label">Conversion & Format</label>
+          <label className="field-label">Format<span className="desktop-text-addon"> & Conversion</span></label>
           <select
             className="select-input"
             value={options.convert_to || 'mp3'}
             onChange={(e) => updateOption('convert_to', e.target.value)}
           >
-            <option value="mp3">MP3 (Universal compatibility, FFmpeg)</option>
-            <option value="m4a">M4A / AAC (Apple devices, FFmpeg)</option>
-            <option value="opus">OPUS (Modern high efficiency)</option>
-            <option value="wav">WAV (Uncompressed PCM, FFmpeg)</option>
-            <option value="no_conversion">No Conversion (Extract native stream)</option>
+            <option value="mp3">MP3 (Universal)</option>
+            <option value="m4a">M4A / AAC</option>
+            <option value="opus">OPUS (Modern)</option>
+            <option value="wav">WAV (Lossless)</option>
+            <option value="no_conversion">No Conversion</option>
           </select>
         </div>
 
         {/* Audio Quality / Bitrate */}
         <div className="field-group">
-          <label className="field-label">Target Bitrate / Quality</label>
+          <label className="field-label">Bitrate<span className="desktop-text-addon"> / Quality</span></label>
           <select
             className="select-input"
             value={options.quality}
             onChange={(e) => updateOption('quality', e.target.value as AudioQuality)}
             disabled={options.convert_to === 'no_conversion'}
           >
-            <option value="best">Best Available (Preserve Source Bitrate) • {getSizeForQuality('best')}</option>
-            <option value="320">320 Kbps (CBR / Studio standard) • {getSizeForQuality('320')}</option>
-            <option value="256">256 Kbps (High fidelity) • {getSizeForQuality('256')}</option>
-            <option value="192">192 Kbps (Balanced) • {getSizeForQuality('192')}</option>
-            <option value="128">128 Kbps (Standard) • {getSizeForQuality('128')}</option>
-            <option value="96">96 Kbps (Low size) • {getSizeForQuality('96')}</option>
-            <option value="64">64 Kbps (Voice/Podcast) • {getSizeForQuality('64')}</option>
+            <option value="best">Best • {getSizeForQuality('best')}</option>
+            <option value="320">320k • {getSizeForQuality('320')}</option>
+            <option value="256">256k • {getSizeForQuality('256')}</option>
+            <option value="192">192k • {getSizeForQuality('192')}</option>
+            <option value="128">128k • {getSizeForQuality('128')}</option>
+            <option value="96">96k • {getSizeForQuality('96')}</option>
+            <option value="64">64k • {getSizeForQuality('64')}</option>
           </select>
         </div>
       </div>
@@ -123,11 +110,11 @@ export const AudioOptionsPanel: React.FC<AudioOptionsPanelProps> = ({
         </span>
       </div>
 
-      {/* Toggles */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '0.75rem' }}>
+      {/* Compact Reorganized Switches */}
+      <div className="compact-switch-group">
         {/* Embed Artwork */}
         <div
-          className="checkbox-row"
+          className="compact-switch-row"
           onClick={() => updateOption('embed_thumbnail', !options.embed_thumbnail)}
         >
           <div className="checkbox-label">
@@ -141,7 +128,7 @@ export const AudioOptionsPanel: React.FC<AudioOptionsPanelProps> = ({
 
         {/* Embed Metadata */}
         <div
-          className="checkbox-row"
+          className="compact-switch-row"
           onClick={() => updateOption('embed_metadata', !options.embed_metadata)}
         >
           <div className="checkbox-label">

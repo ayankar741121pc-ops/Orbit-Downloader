@@ -1,6 +1,12 @@
 import yt_dlp
 import datetime
+import re
+import time
+import copy
 import shutil
+import httpx
+from urllib.parse import urlparse
+from concurrent.futures import ThreadPoolExecutor, wait
 import static_ffmpeg
 from typing import Dict, Any, List, Optional
 from app.models.schemas import MediaMetadata, FormatDetail, ThumbnailDetail, PlaylistItem
@@ -13,17 +19,238 @@ except Exception:
     pass
 
 NODE_PATH = shutil.which("node") or shutil.which("nodejs") or "node"
+DEFAULT_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/131.0.0.0 Safari/537.36"
+)
+
+# Short-lived in-memory cache of raw yt-dlp info dicts so downloads skip duplicate extraction
+_INFO_CACHE: Dict[str, tuple[float, Dict[str, Any]]] = {}
+_INFO_CACHE_TTL = 600.0  # 10 minutes
+
+
+def get_cached_info(url: str) -> Optional[Dict[str, Any]]:
+    entry = _INFO_CACHE.get(url.strip())
+    if not entry:
+        return None
+    ts, data = entry
+    if time.time() - ts > _INFO_CACHE_TTL:
+        _INFO_CACHE.pop(url.strip(), None)
+        return None
+    return copy.deepcopy(data)
+
+
+def set_cached_info(url: str, info: Dict[str, Any]) -> None:
+    if len(_INFO_CACHE) > 50:
+        oldest_key = min(_INFO_CACHE, key=lambda k: _INFO_CACHE[k][0])
+        _INFO_CACHE.pop(oldest_key, None)
+    _INFO_CACHE[url.strip()] = (time.time(), copy.deepcopy(info))
 
 
 def get_base_ydl_opts() -> Dict[str, Any]:
     opts: Dict[str, Any] = {
         "quiet": True,
         "no_warnings": True,
-        "remote_components": ["ejs:github"],
+        "geo_bypass": True,
+        "source_address": "0.0.0.0",  # Force IPv4 to avoid 60s+ Windows IPv6 timeouts
+        "retries": 2,
+        "fragment_retries": 3,
+        "extractor_retries": 1,
+        "socket_timeout": 10,
+        "http_headers": {
+            "User-Agent": DEFAULT_UA,
+            "Accept-Language": "en-US,en;q=0.9",
+        },
     }
     if NODE_PATH:
         opts["js_runtimes"] = {"node": {"path": NODE_PATH}}
     return opts
+
+
+def _probe_single_format_size(fmt: Dict[str, Any]) -> None:
+    """
+    Fast IPv4 HTTP HEAD / 1-byte Range probe to resolve Content-Length when yt-dlp
+    omits filesize/filesize_approx (common on Instagram Reels, TikTok, Facebook, X, etc.).
+    """
+    url = fmt.get("url")
+    if not url or not isinstance(url, str) or not url.startswith("http"):
+        return
+    lower_url = url.lower()
+    if any(tok in lower_url for tok in (".m3u8", ".mpd", "manifest", "playlist", "googlevideo.com/api/manifest")):
+        return
+
+    headers = dict(fmt.get("http_headers") or {})
+    if "User-Agent" not in headers:
+        headers["User-Agent"] = DEFAULT_UA
+
+    try:
+        transport = httpx.HTTPTransport(local_address="0.0.0.0")
+        with httpx.Client(timeout=1.5, follow_redirects=True, transport=transport) as client:
+            resp = client.head(url, headers=headers)
+            cl = resp.headers.get("content-length")
+            if cl and cl.isdigit() and int(cl) > 0:
+                fmt["filesize"] = int(cl)
+                return
+
+            # Fallback: 1-byte Range GET only if HEAD was rejected or omitted Content-Length
+            if resp.status_code in (200, 206, 403, 405, 501):
+                range_headers = {**headers, "Range": "bytes=0-0"}
+                r_resp = client.get(url, headers=range_headers)
+                cr = r_resp.headers.get("content-range")
+                if cr and "/" in cr:
+                    total_part = cr.split("/")[-1].strip()
+                    if total_part.isdigit() and int(total_part) > 0:
+                        fmt["filesize"] = int(total_part)
+                        return
+                r_cl = r_resp.headers.get("content-length")
+                if r_resp.status_code == 200 and r_cl and r_cl.isdigit() and int(r_cl) > 0:
+                    fmt["filesize"] = int(r_cl)
+    except Exception:
+        pass
+
+
+def probe_missing_filesizes(formats_source: List[Dict[str, Any]], has_duration: bool = False) -> None:
+    """
+    Probes missing filesizes in parallel (max 2.0s total budget) so every resolution
+    on Instagram/TikTok/Facebook/Pinterest shows its real size quickly.
+    """
+    # Pick up to 12 formats, prioritizing 1 per unique resolution so all resolutions get probed
+    seen_res = set()
+    prioritized: List[Dict[str, Any]] = []
+    secondary: List[Dict[str, Any]] = []
+
+    for f in formats_source:
+        if f.get("filesize") or f.get("filesize_approx"):
+            continue
+        if has_duration and (f.get("tbr") or f.get("vbr")):
+            # If yt-dlp already gave bitrate + duration, no need to burn network time probing
+            continue
+        url = f.get("url") or ""
+        if not url.startswith("http"):
+            continue
+        lower_url = url.lower()
+        if any(tok in lower_url for tok in (".m3u8", ".mpd", "manifest")):
+            continue
+        res_key = (f.get("height") or f.get("resolution"), bool(f.get("vcodec") and f.get("vcodec") != "none"))
+        if res_key not in seen_res:
+            seen_res.add(res_key)
+            prioritized.append(f)
+        else:
+            secondary.append(f)
+
+    candidates = (prioritized + secondary)[:12]
+    if not candidates:
+        return
+
+    pool = ThreadPoolExecutor(max_workers=6)
+    try:
+        futures = [pool.submit(_probe_single_format_size, f) for f in candidates]
+        wait(futures, timeout=2.0)
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+
+
+def _extract_fallback_og_or_image(url: str) -> Optional[MediaMetadata]:
+    """
+    Fallback extractor for direct image URLs (.jpg/.png/.webp), Pinterest image pins,
+    Instagram photo posts, and generic web pages with OpenGraph og:video / og:image tags.
+    """
+    try:
+        transport = httpx.HTTPTransport(local_address="0.0.0.0")
+        headers = {"User-Agent": DEFAULT_UA, "Accept": "text/html,application/xhtml+xml,image/*,*/*"}
+        with httpx.Client(timeout=6.0, follow_redirects=True, transport=transport) as client:
+            # Quick check for direct image URLs (or by extension if HEAD is blocked)
+            parsed = urlparse(url)
+            path_lower = parsed.path.lower()
+            is_img_ext = any(path_lower.endswith(ext) for ext in (".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".avif"))
+            try:
+                head = client.head(url, headers=headers)
+                ctype = (head.headers.get("content-type") or "").lower()
+            except Exception:
+                ctype = ""
+
+            if ctype.startswith("image/") or is_img_ext:
+                name = parsed.path.rstrip("/").split("/")[-1] or "Image"
+                return MediaMetadata(
+                    id="direct-image",
+                    title=name,
+                    uploader=parsed.netloc,
+                    thumbnail=url,
+                    webpage_url=url,
+                    extractor="DirectImage",
+                    thumbnails=[ThumbnailDetail(id="original", url=url)],
+                    video_formats=[],
+                    audio_formats=[],
+                )
+
+            resp = client.get(url, headers=headers)
+            if resp.status_code >= 400:
+                return None
+            html = resp.text[:250_000]
+    except Exception:
+        return None
+
+    def find_meta(prop: str) -> Optional[str]:
+        m = re.search(
+            rf'<meta[^>]+(?:property|name)=["\']{re.escape(prop)}["\'][^>]+content=["\']([^"\']+)["\']',
+            html,
+            re.IGNORECASE,
+        )
+        if not m:
+            m = re.search(
+                rf'<meta[^>]+content=["\']([^"\']+)["\'][^>]+(?:property|name)=["\']{re.escape(prop)}["\']',
+                html,
+                re.IGNORECASE,
+            )
+        return m.group(1).strip() if m else None
+
+    og_title = find_meta("og:title") or find_meta("twitter:title")
+    if not og_title:
+        t_m = re.search(r"<title[^>]*>(.*?)</title>", html, re.IGNORECASE | re.DOTALL)
+        og_title = re.sub(r"\s+", " ", t_m.group(1)).strip() if t_m else urlparse(url).netloc
+
+    og_video = find_meta("og:video:secure_url") or find_meta("og:video:url") or find_meta("og:video")
+    og_image = find_meta("og:image:secure_url") or find_meta("og:image") or find_meta("twitter:image")
+
+    if not og_video and not og_image:
+        return None
+
+    domain = urlparse(url).netloc.replace("www.", "")
+    video_formats: List[FormatDetail] = []
+    resolutions: List[str] = []
+    if og_video and og_video.startswith("http"):
+        # Probe video size
+        v_fmt: Dict[str, Any] = {"url": og_video}
+        _probe_single_format_size(v_fmt)
+        video_formats.append(
+            FormatDetail(
+                format_id="og-video",
+                ext="mp4",
+                resolution="720p",
+                width=720,
+                height=720,
+                filesize=v_fmt.get("filesize"),
+                is_combo=True,
+                readable_codec="H.264 / AVC",
+            )
+        )
+        resolutions = ["720p"]
+
+    thumbnails = [ThumbnailDetail(id="og-image", url=og_image)] if og_image else []
+    return MediaMetadata(
+        id="web-media",
+        title=og_title[:160] if og_title else "Web Media",
+        uploader=domain,
+        thumbnail=og_image,
+        webpage_url=url,
+        extractor=domain.split(".")[0].capitalize(),
+        available_resolutions=resolutions,
+        available_containers=["MP4"] if video_formats else [],
+        video_formats=video_formats,
+        audio_formats=[],
+        thumbnails=thumbnails,
+    )
 
 
 def format_duration(seconds: Optional[float]) -> Optional[str]:
@@ -88,10 +315,20 @@ def extract_info(url: str, playlist_items: Optional[str] = None) -> MediaMetadat
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:
                 info = ydl.extract_info(url, download=False)
         else:
+            # Fallback for direct image URLs, Pinterest image pins, Instagram photos, or OpenGraph pages
+            fallback_meta = _extract_fallback_og_or_image(url)
+            if fallback_meta:
+                return fallback_meta
             raise
 
     if not info:
+        fallback_meta = _extract_fallback_og_or_image(url)
+        if fallback_meta:
+            return fallback_meta
         raise ValueError("Could not extract media metadata from the provided URL.")
+
+    if not playlist_items:
+        set_cached_info(url, info)
 
     # Determine if playlist
     is_playlist = "entries" in info and bool(info["entries"])
@@ -117,18 +354,24 @@ def extract_info(url: str, playlist_items: Optional[str] = None) -> MediaMetadat
         # If playlist, use first entry for formats preview if available, else primary info
         first_entry = info["entries"][0] if info["entries"] else {}
         formats_source = first_entry.get("formats", []) or info.get("formats", [])
-        title = info.get("title") or "Playlist"
+        title = info.get("title") or first_entry.get("title") or "Playlist"
         thumbnail = info.get("thumbnail") or (playlist_items_list[0].thumbnail if playlist_items_list else None)
-        uploader = info.get("uploader") or info.get("channel") or info.get("playlist_uploader")
-        duration = None
-        duration_str = None
+        uploader = info.get("uploader") or info.get("channel") or info.get("playlist_uploader") or first_entry.get("uploader")
+        duration = info.get("duration") or (first_entry.get("duration") if playlist_count == 1 else None)
+        duration_str = format_duration(duration)
     else:
         formats_source = info.get("formats", [])
+        if not formats_source and info.get("url"):
+            formats_source = [info]
         title = info.get("title") or "Untitled Media"
         thumbnail = info.get("thumbnail") or (info.get("thumbnails", [{}])[-1].get("url") if info.get("thumbnails") else None)
         uploader = info.get("uploader") or info.get("channel") or info.get("artist")
         duration = info.get("duration")
         duration_str = format_duration(duration)
+
+    # Probe exact Content-Length via HTTP HEAD/Range when yt-dlp omits filesize (Instagram Reels, TikTok, X, etc.)
+    if formats_source:
+        probe_missing_filesizes(formats_source, has_duration=bool(duration))
 
     video_formats: List[FormatDetail] = []
     audio_formats: List[FormatDetail] = []
@@ -261,6 +504,12 @@ def extract_info(url: str, playlist_items: Optional[str] = None) -> MediaMetadat
                 resolution=thumb.get("resolution") or (f"{thumb.get('width')}x{thumb.get('height')}" if thumb.get("width") else None),
                 preference=thumb.get("preference")
             ))
+
+    # Support direct image URLs matched by yt-dlp's generic extractor
+    if not thumbnails_list and (info.get("ext") or "").lower() in ("jpg", "jpeg", "png", "webp", "gif", "avif") and info.get("url"):
+        img_direct = info["url"]
+        thumbnail = thumbnail or img_direct
+        thumbnails_list.append(ThumbnailDetail(id="original", url=img_direct))
 
     # Sort resolutions descending
     def res_key(r: str) -> int:
