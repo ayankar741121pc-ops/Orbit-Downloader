@@ -75,6 +75,7 @@ def get_base_ydl_opts() -> Dict[str, Any]:
         "fragment_retries": 3,
         "extractor_retries": 1,
         "socket_timeout": 10,
+        "remote_components": ["ejs:github"],
         "http_headers": {
             "User-Agent": DEFAULT_UA,
             "Accept-Language": "en-US,en;q=0.9",
@@ -332,8 +333,8 @@ def extract_info(url: str, playlist_items: Optional[str] = None) -> MediaMetadat
             info = ydl.extract_info(url, download=False)
     except Exception as e:
         err_msg = str(e)
-        # If bot check or sign in triggered on standard client, try with android/tv fallback
-        if "bot" in err_msg.lower() or "sign in" in err_msg.lower():
+        # If bot check, sign in, or format challenge triggered, try android_vr/android/ios/tv fallback
+        if any(tok in err_msg.lower() for tok in ("bot", "sign in", "requested format")):
             ydl_opts["extractor_args"] = {"youtube": {"player_client": ["android_vr", "android", "ios", "tv"]}}
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:
                 info = ydl.extract_info(url, download=False)
