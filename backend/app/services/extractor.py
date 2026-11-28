@@ -50,22 +50,28 @@ def set_cached_info(url: str, info: Dict[str, Any]) -> None:
     _INFO_CACHE[url.strip()] = (time.time(), copy.deepcopy(info))
 
 
-def _get_cookiefile_path() -> Optional[str]:
-    """Writes YTDLP_COOKIES env var (Netscape format) to a temp file if configured."""
-    cookies_env = os.getenv("YTDLP_COOKIES", "").strip()
-    if not cookies_env:
-        return None
-    cookie_path = os.path.join(tempfile.gettempdir(), "duskstream_ytdlp_cookies.txt")
-    if not os.path.exists(cookie_path):
-        try:
-            with open(cookie_path, "w", encoding="utf-8") as f:
-                f.write(cookies_env)
-        except Exception:
+def _get_cookiefile_path(url: str = "") -> Optional[str]:
+    """Writes YTDLP_COOKIES or INSTAGRAM_COOKIES env var (Netscape format) to a temp file if configured."""
+    is_ig = "instagram.com" in (url or "").lower()
+    ig_cookies = os.getenv("INSTAGRAM_COOKIES", "").strip()
+    if is_ig and ig_cookies:
+        cookies_env = ig_cookies.replace("\r\n", "\n")
+        cookie_path = os.path.join(tempfile.gettempdir(), "duskstream_ig_cookies.txt")
+    else:
+        cookies_env = os.getenv("YTDLP_COOKIES", "").strip().replace("\r\n", "\n")
+        if not cookies_env:
             return None
+        cookie_path = os.path.join(tempfile.gettempdir(), "duskstream_ytdlp_cookies.txt")
+
+    try:
+        with open(cookie_path, "w", encoding="utf-8") as f:
+            f.write(cookies_env + "\n")
+    except Exception:
+        return None
     return cookie_path
 
 
-def get_base_ydl_opts() -> Dict[str, Any]:
+def get_base_ydl_opts(url: str = "") -> Dict[str, Any]:
     opts: Dict[str, Any] = {
         "quiet": True,
         "no_warnings": True,
@@ -83,7 +89,7 @@ def get_base_ydl_opts() -> Dict[str, Any]:
     }
     if NODE_PATH:
         opts["js_runtimes"] = {"node": {"path": NODE_PATH}}
-    cookiefile = _get_cookiefile_path()
+    cookiefile = _get_cookiefile_path(url)
     if cookiefile:
         opts["cookiefile"] = cookiefile
     proxy_url = os.getenv("YTDLP_PROXY", "").strip()
@@ -320,7 +326,7 @@ def normalize_acodec(acodec: Optional[str]) -> str:
 
 
 def extract_info(url: str, playlist_items: Optional[str] = None) -> MediaMetadata:
-    ydl_opts = get_base_ydl_opts()
+    ydl_opts = get_base_ydl_opts(url)
     ydl_opts["extract_flat"] = "in_playlist" if not playlist_items else False
     ydl_opts["skip_download"] = True
     ydl_opts["noplaylist"] = False

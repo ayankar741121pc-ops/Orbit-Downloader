@@ -490,7 +490,7 @@ def execute_download(
         progress_callback({"status": "analyzing", "progress": 10.0})
         info = get_cached_info(req.url)
         if not info:
-            base_opts = get_base_ydl_opts()
+            base_opts = get_base_ydl_opts(req.url)
             base_opts["skip_download"] = True
             try:
                 with yt_dlp.YoutubeDL(base_opts) as ydl:
@@ -586,7 +586,7 @@ def execute_download(
     info = get_cached_info(req.url) if not req.playlist_indices else None
     used_cache = info is not None
     if not info:
-        inspect_opts = get_base_ydl_opts()
+        inspect_opts = get_base_ydl_opts(req.url)
         inspect_opts["skip_download"] = True
         with yt_dlp.YoutubeDL(inspect_opts) as ydl_inspect:
             info = ydl_inspect.extract_info(req.url, download=False)
@@ -617,7 +617,7 @@ def execute_download(
     outtmpl = str(work_dir / f"{stem_name}.%(ext)s")
 
     ydl_opts: Dict[str, Any] = {
-        **get_base_ydl_opts(),
+        **get_base_ydl_opts(req.url),
         "outtmpl": outtmpl,
         "progress_hooks": [hook],
         "postprocessor_hooks": [postprocessor_hook],
