@@ -7,7 +7,7 @@ import copy
 import shutil
 import tempfile
 import httpx
-from urllib.parse import urlparse
+from urllib.parse import urlparse, parse_qs
 from concurrent.futures import ThreadPoolExecutor, wait
 import static_ffmpeg
 from typing import Dict, Any, List, Optional
@@ -112,10 +112,10 @@ def run_ytdlp_with_youtube_strategy(url: str, ydl_opts: Dict[str, Any], action):
     """
     Runs a yt-dlp action using the shared YouTube extraction strategy:
     1. Non-YouTube URLs (e.g. Instagram) run directly with their existing options untouched.
-    2. YouTube URLs run cookieless by default (yt-dlp default clients).
-    3. On YouTube format/client/403/bot challenges, retry cookieless with android_vr/visionos/ios.
-    4. Only if authentication/bot-check/403 still fails AND YOUTUBE_COOKIES is set, retry with a unique,
-       permission-restricted temp cookie file and delete it in a finally block.
+    2. When YOUTUBE_COOKIES is not configured, try cookieless android_vr/visionos/ios directly first
+       to avoid wasting latency on default clients, falling back to cookieless default clients if needed.
+    3. When YOUTUBE_COOKIES is configured, try cookieless default clients -> android_vr/visionos/ios
+       -> unique, permission-restricted YOUTUBE_COOKIES temp file (deleted in a finally block).
     """
     if not _is_youtube_url(url):
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
@@ -124,35 +124,45 @@ def run_ytdlp_with_youtube_strategy(url: str, ydl_opts: Dict[str, Any], action):
     cookieless_opts = copy.deepcopy(ydl_opts)
     cookieless_opts.pop("cookiefile", None)
 
+    mobile_opts = copy.deepcopy(cookieless_opts)
+    mobile_opts["extractor_args"] = {"youtube": {"player_client": ["android_vr", "visionos", "ios"]}}
+
+    retry_tokens = (
+        "bot",
+        "sign in",
+        "login",
+        "requested format",
+        "reloaded",
+        "only images",
+        "confirm you",
+        "http error 403",
+        "403",
+        "forbidden",
+    )
+    auth_tokens = ("bot", "sign in", "login", "cookies", "confirm you", "http error 403", "403", "forbidden")
+
+    has_yt_cookies = bool(os.getenv("YOUTUBE_COOKIES", "").strip())
+    if not has_yt_cookies:
+        try:
+            with yt_dlp.YoutubeDL(mobile_opts) as ydl:
+                return action(ydl)
+        except Exception as first_err:
+            if not any(tok in str(first_err).lower() for tok in retry_tokens):
+                raise
+            with yt_dlp.YoutubeDL(cookieless_opts) as ydl:
+                return action(ydl)
+
     try:
         with yt_dlp.YoutubeDL(cookieless_opts) as ydl:
             return action(ydl)
     except Exception as first_err:
-        err_msg = str(first_err).lower()
-        retry_tokens = (
-            "bot",
-            "sign in",
-            "login",
-            "requested format",
-            "reloaded",
-            "only images",
-            "confirm you",
-            "http error 403",
-            "403",
-            "forbidden",
-        )
-        if not any(tok in err_msg for tok in retry_tokens):
+        if not any(tok in str(first_err).lower() for tok in retry_tokens):
             raise
-
-        fallback_opts = copy.deepcopy(cookieless_opts)
-        fallback_opts["extractor_args"] = {"youtube": {"player_client": ["android_vr", "visionos", "ios"]}}
         try:
-            with yt_dlp.YoutubeDL(fallback_opts) as ydl:
+            with yt_dlp.YoutubeDL(mobile_opts) as ydl:
                 return action(ydl)
         except Exception as second_err:
-            second_msg = str(second_err).lower()
-            auth_tokens = ("bot", "sign in", "login", "cookies", "confirm you", "http error 403", "403", "forbidden")
-            yt_cookiefile = _get_youtube_cookiefile_path() if any(tok in second_msg for tok in auth_tokens) else None
+            yt_cookiefile = _get_youtube_cookiefile_path() if any(tok in str(second_err).lower() for tok in auth_tokens) else None
             if not yt_cookiefile:
                 raise
 
@@ -461,9 +471,14 @@ def normalize_acodec(acodec: Optional[str]) -> str:
 
 def extract_info(url: str, playlist_items: Optional[str] = None) -> MediaMetadata:
     ydl_opts = get_base_ydl_opts(url)
-    ydl_opts["extract_flat"] = "in_playlist" if not playlist_items else False
+    is_single_yt_video_with_list = False
+    if _is_youtube_url(url) and not playlist_items:
+        qs = parse_qs(urlparse(url).query)
+        is_single_yt_video_with_list = bool(qs.get("v")) and bool(qs.get("list"))
+
+    ydl_opts["extract_flat"] = False if (playlist_items or is_single_yt_video_with_list) else "in_playlist"
     ydl_opts["skip_download"] = True
-    ydl_opts["noplaylist"] = False
+    ydl_opts["noplaylist"] = True if is_single_yt_video_with_list else False
 
     if playlist_items:
         ydl_opts["playlist_items"] = playlist_items
