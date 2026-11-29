@@ -11,7 +11,13 @@ import static_ffmpeg
 from PIL import Image
 import yt_dlp
 from app.services.voiddl_client import voiddl_client
-from app.services.extractor import get_base_ydl_opts, get_cached_info, _extract_fallback_og_or_image, DEFAULT_UA
+from app.services.extractor import (
+    get_base_ydl_opts,
+    get_cached_info,
+    run_ytdlp_with_youtube_strategy,
+    _extract_fallback_og_or_image,
+    DEFAULT_UA,
+)
 
 from app.models.schemas import (
     DownloadRequest,
@@ -493,8 +499,11 @@ def execute_download(
             base_opts = get_base_ydl_opts(req.url)
             base_opts["skip_download"] = True
             try:
-                with yt_dlp.YoutubeDL(base_opts) as ydl:
-                    info = ydl.extract_info(req.url, download=False)
+                info = run_ytdlp_with_youtube_strategy(
+                    req.url,
+                    base_opts,
+                    lambda ydl: ydl.extract_info(req.url, download=False),
+                )
             except Exception:
                 info = None
 
@@ -588,10 +597,13 @@ def execute_download(
     if not info:
         inspect_opts = get_base_ydl_opts(req.url)
         inspect_opts["skip_download"] = True
-        with yt_dlp.YoutubeDL(inspect_opts) as ydl_inspect:
-            info = ydl_inspect.extract_info(req.url, download=False)
-            if not info:
-                raise ValueError("Media extraction failed.")
+        info = run_ytdlp_with_youtube_strategy(
+            req.url,
+            inspect_opts,
+            lambda ydl_inspect: ydl_inspect.extract_info(req.url, download=False),
+        )
+        if not info:
+            raise ValueError("Media extraction failed.")
 
     title = info.get("title") or "download"
     clean_base = sanitize_filename(req.custom_filename or title)
@@ -735,26 +747,17 @@ def execute_download(
 
     if not voiddl_downloaded:
         progress_callback({"status": "downloading", "progress": 10.0})
-        try:
-            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                if used_cache and not req.playlist_indices and "entries" not in info:
-                    try:
-                        ydl.process_ie_result(copy.deepcopy(info), download=True)
-                    except Exception:
-                        ydl.download([req.url])
-                else:
-                    ydl.download([req.url])
-        except Exception as e:
-            err_msg = str(e).lower()
-            is_yt = "youtube.com" in req.url.lower() or "youtu.be" in req.url.lower()
-            if is_yt and any(tok in err_msg for tok in ("bot", "sign in", "requested format", "reloaded", "only images")):
-                fallback_opts = copy.deepcopy(ydl_opts)
-                fallback_opts.pop("cookiefile", None)
-                fallback_opts["extractor_args"] = {"youtube": {"player_client": ["android_vr", "visionos", "ios"]}}
-                with yt_dlp.YoutubeDL(fallback_opts) as ydl:
+
+        def _perform_download(ydl):
+            if used_cache and not req.playlist_indices and "entries" not in info:
+                try:
+                    ydl.process_ie_result(copy.deepcopy(info), download=True)
+                except Exception:
                     ydl.download([req.url])
             else:
-                raise
+                ydl.download([req.url])
+
+        run_ytdlp_with_youtube_strategy(req.url, ydl_opts, _perform_download)
 
     # Locate downloaded files in work_dir
     downloaded_files = [

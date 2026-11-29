@@ -50,8 +50,45 @@ def set_cached_info(url: str, info: Dict[str, Any]) -> None:
     _INFO_CACHE[url.strip()] = (time.time(), copy.deepcopy(info))
 
 
+def _is_youtube_url(url: str) -> bool:
+    try:
+        host = (urlparse((url or "").strip()).hostname or "").lower().rstrip(".")
+    except Exception:
+        return False
+    return host == "youtu.be" or host == "youtube.com" or host.endswith(".youtube.com")
+
+
+def _get_youtube_cookiefile_path() -> Optional[str]:
+    """Optional YouTube-only cookies from YOUTUBE_COOKIES (never YTDLP_COOKIES or INSTAGRAM_COOKIES)."""
+    yt_cookies = os.getenv("YOUTUBE_COOKIES", "").strip().replace("\r\n", "\n")
+    if not yt_cookies:
+        return None
+    cookie_path = None
+    try:
+        fd, cookie_path = tempfile.mkstemp(prefix="duskstream_yt_", suffix=".txt")
+        try:
+            os.chmod(cookie_path, 0o600)
+        except OSError:
+            pass
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(yt_cookies + "\n")
+        return cookie_path
+    except Exception:
+        if cookie_path and os.path.exists(cookie_path):
+            try:
+                os.unlink(cookie_path)
+            except OSError:
+                pass
+        return None
+
+
 def _get_cookiefile_path(url: str = "") -> Optional[str]:
-    """Writes YTDLP_COOKIES or INSTAGRAM_COOKIES env var (Netscape format) to a temp file if configured."""
+    """Writes YTDLP_COOKIES or INSTAGRAM_COOKIES env var (Netscape format) to a temp file if configured.
+    YouTube URLs use no cookies by default (matching Seal's cookie-optional behavior).
+    """
+    if _is_youtube_url(url):
+        return None
+
     is_ig = "instagram.com" in (url or "").lower()
     ig_cookies = os.getenv("INSTAGRAM_COOKIES", "").strip()
     if is_ig and ig_cookies:
@@ -69,6 +106,66 @@ def _get_cookiefile_path(url: str = "") -> Optional[str]:
     except Exception:
         return None
     return cookie_path
+
+
+def run_ytdlp_with_youtube_strategy(url: str, ydl_opts: Dict[str, Any], action):
+    """
+    Runs a yt-dlp action using the shared YouTube extraction strategy:
+    1. Non-YouTube URLs (e.g. Instagram) run directly with their existing options untouched.
+    2. YouTube URLs run cookieless by default (yt-dlp default clients).
+    3. On YouTube format/client/403/bot challenges, retry cookieless with android_vr/visionos/ios.
+    4. Only if authentication/bot-check/403 still fails AND YOUTUBE_COOKIES is set, retry with a unique,
+       permission-restricted temp cookie file and delete it in a finally block.
+    """
+    if not _is_youtube_url(url):
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            return action(ydl)
+
+    cookieless_opts = copy.deepcopy(ydl_opts)
+    cookieless_opts.pop("cookiefile", None)
+
+    try:
+        with yt_dlp.YoutubeDL(cookieless_opts) as ydl:
+            return action(ydl)
+    except Exception as first_err:
+        err_msg = str(first_err).lower()
+        retry_tokens = (
+            "bot",
+            "sign in",
+            "login",
+            "requested format",
+            "reloaded",
+            "only images",
+            "confirm you",
+            "http error 403",
+            "403",
+            "forbidden",
+        )
+        if not any(tok in err_msg for tok in retry_tokens):
+            raise
+
+        fallback_opts = copy.deepcopy(cookieless_opts)
+        fallback_opts["extractor_args"] = {"youtube": {"player_client": ["android_vr", "visionos", "ios"]}}
+        try:
+            with yt_dlp.YoutubeDL(fallback_opts) as ydl:
+                return action(ydl)
+        except Exception as second_err:
+            second_msg = str(second_err).lower()
+            auth_tokens = ("bot", "sign in", "login", "cookies", "confirm you", "http error 403", "403", "forbidden")
+            yt_cookiefile = _get_youtube_cookiefile_path() if any(tok in second_msg for tok in auth_tokens) else None
+            if not yt_cookiefile:
+                raise
+
+            try:
+                cookie_opts = copy.deepcopy(cookieless_opts)
+                cookie_opts["cookiefile"] = yt_cookiefile
+                with yt_dlp.YoutubeDL(cookie_opts) as ydl:
+                    return action(ydl)
+            finally:
+                try:
+                    os.unlink(yt_cookiefile)
+                except OSError:
+                    pass
 
 
 def get_base_ydl_opts(url: str = "") -> Dict[str, Any]:
@@ -335,24 +432,19 @@ def extract_info(url: str, playlist_items: Optional[str] = None) -> MediaMetadat
         ydl_opts["playlist_items"] = playlist_items
 
     try:
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            info = ydl.extract_info(url, download=False)
-    except Exception as e:
-        err_msg = str(e).lower()
-        # If bot check, sign in, SABR format challenge, or reload prompt triggered on YouTube,
-        # retry with cookieless mobile/VR clients (android_vr/visionos/ios ignore cookies anyway).
-        if any(tok in err_msg for tok in ("bot", "sign in", "requested format", "reloaded", "only images")):
-            fallback_opts = copy.deepcopy(ydl_opts)
-            fallback_opts.pop("cookiefile", None)
-            fallback_opts["extractor_args"] = {"youtube": {"player_client": ["android_vr", "visionos", "ios"]}}
-            with yt_dlp.YoutubeDL(fallback_opts) as ydl:
-                info = ydl.extract_info(url, download=False)
-        else:
-            # Fallback for direct image URLs, Pinterest image pins, Instagram photos, or OpenGraph pages
-            fallback_meta = _extract_fallback_og_or_image(url)
-            if fallback_meta:
-                return fallback_meta
+        info = run_ytdlp_with_youtube_strategy(
+            url,
+            ydl_opts,
+            lambda ydl: ydl.extract_info(url, download=False),
+        )
+    except Exception:
+        if _is_youtube_url(url):
             raise
+        # Fallback for direct image URLs, Pinterest image pins, Instagram photos, or OpenGraph pages
+        fallback_meta = _extract_fallback_og_or_image(url)
+        if fallback_meta:
+            return fallback_meta
+        raise
 
     if not info:
         fallback_meta = _extract_fallback_og_or_image(url)
