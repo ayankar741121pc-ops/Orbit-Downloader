@@ -390,6 +390,43 @@ def format_duration(seconds: Optional[float]) -> Optional[str]:
         return None
 
 
+_YOUTUBE_TIER_PATTERN = re.compile(
+    r"\b(4320|2160|1440|1080|720|480|360|240|144)p(?:\d+)?\b",
+    re.IGNORECASE,
+)
+
+_YOUTUBE_LONGER_DIM_TIER = {
+    7680: "4320p",
+    3840: "2160p",
+    2560: "1440p",
+    1920: "1080p",
+    1280: "720p",
+    854: "480p",
+    640: "360p",
+    426: "240p",
+    256: "144p",
+}
+
+
+def _resolve_youtube_tier(
+    width: Optional[int],
+    height: Optional[int],
+    format_note: Optional[str],
+) -> Optional[str]:
+    """Resolves YouTube's standard quality tier from format_note first, then exact longer-dimension mapping."""
+    if format_note:
+        m = _YOUTUBE_TIER_PATTERN.search(str(format_note))
+        if m:
+            return f"{m.group(1)}p"
+
+    if width and height:
+        longer_dim = max(width, height)
+        if longer_dim in _YOUTUBE_LONGER_DIM_TIER:
+            return _YOUTUBE_LONGER_DIM_TIER[longer_dim]
+
+    return None
+
+
 def normalize_vcodec(vcodec: Optional[str]) -> str:
     if not vcodec or vcodec == "none":
         return "none"
@@ -529,29 +566,36 @@ def extract_info(url: str, playlist_items: Optional[str] = None) -> MediaMetadat
         readable_v = normalize_vcodec(vcodec)
         readable_a = normalize_acodec(acodec)
 
+        is_youtube = _is_youtube_url(url)
         res_str = None
-        if height and width:
-            # Handle both landscape and vertical videos
-            effective_dim = min(width, height) if height > width else height
-            res_str = f"{effective_dim}p"
-            if is_v_only or is_combo:
+        if is_youtube and (is_v_only or is_combo):
+            res_str = _resolve_youtube_tier(width, height, format_note)
+            if res_str:
                 available_resolutions_set.add(res_str)
-        elif height:
-            res_str = f"{height}p"
-            if is_v_only or is_combo:
-                available_resolutions_set.add(res_str)
-        elif f.get("resolution"):
-            r = f.get("resolution")
-            if "x" in r:
-                parts = r.split("x")
-                try:
-                    res_str = f"{parts[1]}p"
-                    if is_v_only or is_combo:
-                        available_resolutions_set.add(res_str)
-                except Exception:
+
+        if not res_str:
+            if height and width:
+                # Handle both landscape and vertical videos
+                effective_dim = min(width, height) if height > width else height
+                res_str = f"{effective_dim}p"
+                if is_v_only or is_combo:
+                    available_resolutions_set.add(res_str)
+            elif height:
+                res_str = f"{height}p"
+                if is_v_only or is_combo:
+                    available_resolutions_set.add(res_str)
+            elif f.get("resolution"):
+                r = f.get("resolution")
+                if "x" in r:
+                    parts = r.split("x")
+                    try:
+                        res_str = f"{parts[1]}p"
+                        if is_v_only or is_combo:
+                            available_resolutions_set.add(res_str)
+                    except Exception:
+                        res_str = r
+                else:
                     res_str = r
-            else:
-                res_str = r
 
         if is_v_only or is_combo:
             if readable_v != "none":
